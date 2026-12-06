@@ -284,6 +284,12 @@ BMP (gray pixels are thresholded, no dithering) or `?bits=8` to always get
 `isCharging` query parameters work exactly like on the PNG endpoint. Like
 `image.png`, this endpoint requires no authentication.
 
+If rendering fails, both endpoints keep serving the last good image. To
+notice that on the display, append `?max_age=<seconds>`: when the last
+successful render is older than that, the endpoint answers
+`503 Service Unavailable` instead of the outdated image, so the device can
+blank the screen or show an error.
+
 Example with ESPHome's
 [`online_image`](https://esphome.io/components/online_image.html):
 

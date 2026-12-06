@@ -219,6 +219,41 @@ class TestEinkDashboardImage:
         await entity._async_refresh(None)
         assert entity._attr_image_last_updated is not None
 
+    async def test_render_age_tracks_successful_renders(
+        self, make_entity: Callable[..., Any]
+    ) -> None:
+        # render_age is None before the first render and is reset by
+        # every successful render, even when the image is unchanged.
+        entity, _entry = make_entity()
+
+        assert entity.render_age is None
+        await entity._async_refresh(None)
+        entity._last_render_ok -= 500
+        await entity._async_refresh(None)
+        age = entity.render_age
+        assert age is not None
+        assert age < 5
+
+    async def test_render_age_grows_when_render_fails(
+        self, make_entity: Callable[..., Any]
+    ) -> None:
+        # A failed render keeps the old image but does not reset the
+        # render age.
+        entity, _entry = make_entity()
+
+        await entity._async_refresh(None)
+        entity._last_render_ok -= 500
+        with patch(
+            "custom_components.eink_dashboard.image.render_dashboard",
+            side_effect=ValueError("boom"),
+        ):
+            await entity._async_refresh(None)
+
+        assert entity._rendered is not None
+        age = entity.render_age
+        assert age is not None
+        assert age >= 500
+
     async def test_refresh_skips_write_when_unchanged(
         self, make_entity: Callable[..., Any]
     ) -> None:

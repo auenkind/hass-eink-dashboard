@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import struct
+import time
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -605,6 +606,87 @@ class TestEinkPublicBmpImageView:
         resp = await client.get(_bmp_url(entry.entry_id))
 
         assert resp.status == 503
+
+    async def test_bmp_fresh_render_within_max_age(
+        self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+    ) -> None:
+        # A recent successful render is served normally with max_age.
+        entry = await _setup_entry(hass)
+        entity = entry.runtime_data.entity
+        _seed_rendered(entity, _real_png())
+        entity._last_render_ok = time.monotonic()
+
+        client = await hass_client_no_auth()
+        resp = await client.get(
+            _bmp_url(entry.entry_id), params={"max_age": "600"}
+        )
+
+        assert resp.status == 200
+
+    async def test_bmp_stale_render_raises_503(
+        self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+    ) -> None:
+        # A render older than max_age yields 503 instead of the old
+        # image, while requests without max_age still get the image.
+        entry = await _setup_entry(hass)
+        entity = entry.runtime_data.entity
+        _seed_rendered(entity, _real_png())
+        entity._last_render_ok = time.monotonic() - 601
+
+        client = await hass_client_no_auth()
+        stale = await client.get(
+            _bmp_url(entry.entry_id), params={"max_age": "600"}
+        )
+        plain = await client.get(_bmp_url(entry.entry_id))
+
+        assert stale.status == 503
+        assert plain.status == 200
+
+    async def test_stale_png_raises_503(
+        self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+    ) -> None:
+        # max_age applies to the PNG endpoint as well.
+        entry = await _setup_entry(hass)
+        entity = entry.runtime_data.entity
+        _seed_rendered(entity)
+        entity._last_render_ok = time.monotonic() - 120
+
+        client = await hass_client_no_auth()
+        resp = await client.get(
+            _image_url(entry.entry_id), params={"max_age": "60"}
+        )
+
+        assert resp.status == 503
+
+    async def test_max_age_without_successful_render_raises_503(
+        self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+    ) -> None:
+        # An image with no recorded successful render counts as stale.
+        entry = await _setup_entry(hass)
+        entity = entry.runtime_data.entity
+        _seed_rendered(entity, _real_png())
+        entity._last_render_ok = None
+
+        client = await hass_client_no_auth()
+        resp = await client.get(
+            _bmp_url(entry.entry_id), params={"max_age": "600"}
+        )
+
+        assert resp.status == 503
+
+    async def test_invalid_max_age_raises_400(
+        self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+    ) -> None:
+        # Non-numeric and negative max_age values are rejected.
+        entry = await _setup_entry(hass)
+        _seed_rendered(entry.runtime_data.entity, _real_png())
+
+        client = await hass_client_no_auth()
+        for value in ("abc", "-1"):
+            resp = await client.get(
+                _bmp_url(entry.entry_id), params={"max_age": value}
+            )
+            assert resp.status == 400
 
     async def test_bmp_battery_params_update_sensor(
         self, hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator

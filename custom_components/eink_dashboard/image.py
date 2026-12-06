@@ -124,6 +124,10 @@ class EinkDashboardImage(ImageEntity):
         self._unsub: Callable[[], None] | None = None
         self._refresh_lock = asyncio.Lock()
         self._last_push: float | None = None
+        # Monotonic time of the last render that completed without an
+        # error, whether or not the image changed. Lets the HTTP views
+        # report a stale image instead of serving it silently.
+        self._last_render_ok: float | None = None
         self._attr_name = entry.title
         self._attr_unique_id = entry.entry_id
         self._attr_device_info = DeviceInfo(
@@ -319,6 +323,7 @@ class EinkDashboardImage(ImageEntity):
                         )
                 else:
                     _LOGGER.debug("_async_refresh: image unchanged")
+                self._last_render_ok = time.monotonic()
         except RuntimeError as exc:
             # Executor shut down between the is_stopping check and the
             # executor call — normal during HA shutdown, not an error.
@@ -435,6 +440,17 @@ class EinkDashboardImage(ImageEntity):
         yet rendered.
         """
         return self._etag
+
+    @property
+    def render_age(self) -> float | None:
+        """Seconds since the last successful render, or None if none.
+
+        A render counts as successful even when it produced the same
+        image as before; only a failed render leaves this growing.
+        """
+        if self._last_render_ok is None:
+            return None
+        return time.monotonic() - self._last_render_ok
 
     async def async_image(self) -> bytes | None:
         """Return the latest rendered PNG bytes."""

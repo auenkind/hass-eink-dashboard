@@ -217,6 +217,35 @@ def _update_battery_from_query(
     )
 
 
+def _parse_max_age(request: web.Request) -> int | None:
+    """Read the optional ``max_age`` query parameter.
+
+    Clients pass ``max_age`` (in seconds) to get a 503 instead of an
+    outdated image when rendering has been failing, so a display can
+    show that something is wrong rather than stale data.
+
+    Args:
+        request: The incoming image request.
+
+    Returns:
+        The maximum accepted render age in seconds, or None if the
+        parameter is absent.
+
+    Raises:
+        HTTPBadRequest: The value is not a non-negative integer.
+    """
+    raw = request.query.get("max_age")
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise web.HTTPBadRequest(text="max_age must be a non-negative integer")
+    return value
+
+
 async def _serve_image(
     request: web.Request,
     entry_id: str,
@@ -237,7 +266,9 @@ async def _serve_image(
 
     Raises:
         HTTPNotFound: The entry ID is unknown or not loaded.
-        HTTPServiceUnavailable: No image has been rendered yet.
+        HTTPServiceUnavailable: No image has been rendered yet, or
+            the last successful render is older than ``max_age``.
+        HTTPBadRequest: ``max_age`` is not a non-negative integer.
     """
     hass = request.app["hass"]
     entry = get_loaded_entry(hass, entry_id)
@@ -254,8 +285,20 @@ async def _serve_image(
     if image_bytes is None:
         raise web.HTTPServiceUnavailable()
 
-    # Battery arrives on every poll, even when returning 304.
+    # Battery arrives on every poll, even when returning 304 or 503.
     _update_battery_from_query(request, entry)
+
+    max_age = _parse_max_age(request)
+    if max_age is not None:
+        age = entity.render_age
+        if age is None or age > max_age:
+            _LOGGER.warning(
+                "Last successful render is %s s old (max_age=%d s),"
+                " returning 503",
+                "unknown" if age is None else f"{age:.0f}",
+                max_age,
+            )
+            raise web.HTTPServiceUnavailable(text="Rendered image is stale")
 
     etag = entity.etag
     if etag is not None and bmp_depth is not None:
